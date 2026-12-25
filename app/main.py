@@ -1,10 +1,32 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated
+
 from fastapi import Depends, FastAPI
 
-from app.core.config import Settings, get_settings
-from app.schemas.health import HealthResponse
+from app.api.v1.jobs import router as job_router
 from app.api.v1.media import router as media_router
+from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
+from app.schemas.health import HealthResponse
+from app.services.job_manager import JobManager
+from app.services.ytdlp import get_yt_dlp_service
+
+
+@asynccontextmanager
+async def lifespan(orpheus: FastAPI) -> AsyncIterator[None]:
+    config = get_settings()
+    config.download_dir.mkdir(parents=True, exist_ok=True)
+    yt_dlp = get_yt_dlp_service(config)
+    orpheus.state.job_manager = JobManager(
+        yt_dlp=yt_dlp,
+        download_dir=config.download_dir,
+        max_concurrent_jobs=config.max_concurrent_jobs,
+    )
+
+    yield
+
+    await orpheus.state.job_manager.shutdown()
 
 
 def create_app() -> FastAPI:
@@ -12,11 +34,13 @@ def create_app() -> FastAPI:
 
     orpheus = FastAPI(
         title=settings.app_name,
-        version=settings.app_version
+        version=settings.app_version,
+        lifespan=lifespan,
     )
 
     register_exception_handlers(orpheus)
     orpheus.include_router(media_router)
+    orpheus.include_router(job_router)
 
     @orpheus.get("/health", response_model=HealthResponse, tags=["system"])
     async def health_check(

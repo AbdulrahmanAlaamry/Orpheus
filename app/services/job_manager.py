@@ -1,0 +1,111 @@
+import asyncio
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from app.core.exceptions import JobNotFoundError, JobNotReadyError
+from app.schemas.jobs import DownloadRequest, JobResponse, JobStatus, OutputFormat
+from app.services.ytdlp import YtDlpService
+
+
+@dataclass
+class JobRecord:
+    job_id: str
+    url: str
+    format: OutputFormat
+    max_height: int | None
+    status: JobStatus = JobStatus.QUEUED
+    title: str | None = None
+    file_path: Path | None = None
+    error: str | None = None
+    created_at: datetime = field(default_factory=lambda: _now())
+    completed_at: datetime | None = None
+
+    def to_response(self) -> JobResponse:
+        return JobResponse(
+            job_id=self.job_id,
+            status=self.status,
+            format=self.format,
+            title=self.title,
+            error=self.error,
+            created_at=self.created_at,
+            completed_at=self.completed_at,
+        )
+
+
+class JobManager:
+    def __init__(
+            self,
+            yt_dlp: YtDlpService,
+            download_dir: Path,
+            max_concurrent_jobs: int = 2,
+    ) -> None:
+        self._yt_dlp = yt_dlp
+        self._download_dir = download_dir
+        self._semaphore = asyncio.Semaphore(max_concurrent_jobs)
+        self._jobs: dict[str, JobRecord] = {}
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    def submit(self, req: DownloadRequest) -> JobResponse:
+        job_id = uuid4().hex
+        record = JobRecord(
+            job_id=job_id,
+            url=str(req.url),
+            format=req.format,
+            max_height=req.max_height,
+        )
+        self._jobs[job_id] = record
+
+        task = asyncio.create_task(self._run_job(record))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+        return record.to_response()
+
+    async def _run_job(self, record: JobRecord) -> None:
+        async with self._semaphore:
+            record.status = JobStatus.DOWNLOADING
+            try:
+                file_path, title = await self._yt_dlp.download(
+                    url=record.url,
+                    output_dir=self._download_dir,
+                    job_id=record.job_id,
+                    fmt=record.format,
+                    max_height=record.max_height,
+                )
+                record.file_path = file_path
+                record.title = title
+                record.status = JobStatus.COMPLETED
+            except Exception as error:
+                record.status = JobStatus.FAILED
+                record.error = str(error)
+            finally:
+                record.completed_at = _now()
+
+    def get(self, job_id: str) -> JobResponse:
+        return self._raise_if_not_found(job_id).to_response()
+
+    def get_file(self, job_id: str) -> tuple[Path, str]:
+        record = self._raise_if_not_found(job_id)
+        if record.status != JobStatus.COMPLETED or not record.file_path or not record.file_path.exists():
+            raise JobNotReadyError(f"Job '{job_id}' is not ready (status: {record.status}).")
+
+        os_safe_title = "".join(c for c in (record.title or job_id) if c not in r'\/:*?"<>|').strip()
+        filename = f"{os_safe_title or job_id}{record.file_path.suffix}"
+        return record.file_path, filename
+
+    async def shutdown(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    def _raise_if_not_found(self, job_id) -> JobRecord:
+        record = self._jobs.get(job_id)
+        if not record:
+            raise JobNotFoundError(f"Job '{job_id}' not found.")
+        return record
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)

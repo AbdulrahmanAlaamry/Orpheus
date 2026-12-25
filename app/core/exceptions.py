@@ -14,6 +14,14 @@ class MediaTimeoutError(OrpheusError):
     """yt-dlp took too long and was terminated."""
 
 
+class JobNotFoundError(OrpheusError):
+    """Could not find a job with the specified ID."""
+
+
+class JobNotReadyError(OrpheusError):
+    """Job with the specified ID is not ready."""
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(MediaExtractionError)
     async def handle_extraction(_request: Request, error: MediaExtractionError):
@@ -27,6 +35,20 @@ def register_exception_handlers(app: FastAPI) -> None:
         return _handle_exception(
             status.HTTP_504_GATEWAY_TIMEOUT,
             error,
+        )
+
+    @app.exception_handler(JobNotFoundError)
+    async def handle_job_not_found(_request: Request, error: JobNotFoundError) -> JSONResponse:
+        return _handle_exception(
+            status.HTTP_404_NOT_FOUND,
+            error
+        )
+
+    @app.exception_handler(JobNotReadyError)
+    async def handle_job_not_ready(_request: Request, error: JobNotReadyError) -> JSONResponse:
+        return _handle_exception(
+            status.HTTP_409_CONFLICT,
+            error
         )
 
     def _handle_exception(status_code: int, error: OrpheusError) -> JSONResponse:

@@ -15,10 +15,7 @@ class InspectRequest(BaseModel):
     @field_validator("url")
     @classmethod
     def must_be_youtube(cls, value: HttpUrl) -> HttpUrl:
-        host = (value.host or "").lower()
-        if host not in ALLOWED_YOUTUBE_HOSTS:
-            raise ValueError("Only YouTube URLs are supported right now.")
-        return value
+        return must_be_youtube(value)
 
 
 class MediaInfo(BaseModel):
@@ -29,3 +26,10 @@ class MediaInfo(BaseModel):
     thumbnail: str | None = None
     is_live: bool = False
     available_heights: list[int] = []
+
+
+def must_be_youtube(value: HttpUrl) -> HttpUrl:
+    host = (value.host or "").lower()
+    if host not in ALLOWED_YOUTUBE_HOSTS:
+        raise ValueError("Only YouTube URLs are supported right now.")
+    return value
