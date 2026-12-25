@@ -1,5 +1,6 @@
 import asyncio
 import json
+import subprocess
 from typing import Annotated
 
 from fastapi import Depends
@@ -26,31 +27,27 @@ class YtDlpService:
         ]
 
         try:
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+            result = await asyncio.to_thread(
+                subprocess.run,
+                cmd,
+                capture_output=True,
+                timeout=self.timeout_seconds,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
             )
         except FileNotFoundError as error:
             raise MediaExtractionError(
                 f"yt-dlp executable not found at '{self.binary_path}'."
             ) from error
-
-        try:
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.timeout_seconds
-            )
-        except TimeoutError as error:
-            process.kill()
-            await process.wait()
+        except subprocess.TimeoutExpired as error:
             raise MediaTimeoutError("Timed out while inspecting the video.") from error
 
-        if process.returncode != 0:
-            error_msg = stderr.decode(errors="replace").strip()
+        if result.returncode != 0:
+            error_msg = result.stderr.strip()
             raise MediaExtractionError(error_msg or "Failed to inspect video.")
 
-        data = json.loads(stdout.decode(errors="replace"))
+        data = json.loads(result.stdout)
 
         heights: list[int] = sorted(
             {
