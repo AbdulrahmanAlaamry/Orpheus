@@ -17,6 +17,7 @@ class OutputFormat(StrEnum):
 class JobStatus(StrEnum):
     QUEUED = "queued"
     DOWNLOADING = "downloading"
+    CONVERTING = "converting"
     COMPLETED = "completed"
     FAILED = "failed"
 
@@ -32,11 +33,18 @@ class DownloadRequest(BaseModel):
         return must_be_youtube(value)
 
 
+class JobProgress(BaseModel):
+    percent: float | None = None
+    speed_bps: float| None = None
+    eta_seconds: int | None = None
+
+
 class JobResponse(BaseModel):
     job_id: str
     status: JobStatus
     format: OutputFormat
     title: str | None = None
+    progress: JobProgress | None = None
     error: str | None = None
     created_at: datetime
     completed_at: datetime | None = None

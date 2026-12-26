@@ -1,11 +1,12 @@
 import asyncio
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
 from app.core.exceptions import JobNotFoundError, JobNotReadyError
-from app.schemas.jobs import DownloadRequest, JobResponse, JobStatus, OutputFormat
+from app.schemas.jobs import DownloadRequest, JobResponse, JobStatus, JobProgress, OutputFormat
 from app.services.ytdlp import YtDlpService
 
 
@@ -21,6 +22,8 @@ class JobRecord:
     error: str | None = None
     created_at: datetime = field(default_factory=lambda: _now())
     completed_at: datetime | None = None
+    progress: JobProgress | None = None
+    subscribers: set[asyncio.Queue[JobResponse]] = field(default_factory=set)
 
     def to_response(self) -> JobResponse:
         return JobResponse(
@@ -31,10 +34,14 @@ class JobRecord:
             error=self.error,
             created_at=self.created_at,
             completed_at=self.completed_at,
+            progress=self.progress
         )
 
 
 class JobManager:
+    TERMINAL_STATUSES = {JobStatus.COMPLETED, JobStatus.FAILED}
+
+
     def __init__(
             self,
             yt_dlp: YtDlpService,
@@ -64,8 +71,19 @@ class JobManager:
         return record.to_response()
 
     async def _run_job(self, record: JobRecord) -> None:
+        loop = asyncio.get_running_loop()
+
+        def on_progress(new_status: JobStatus, progress: JobProgress | None) -> None:
+            def _apply() -> None:
+                record.status = new_status
+                record.progress = progress
+                self._notify(record)
+
+            loop.call_soon_threadsafe(_apply)
+
         async with self._semaphore:
             record.status = JobStatus.DOWNLOADING
+            self._notify(record)
             try:
                 file_path, title = await self._yt_dlp.download(
                     url=record.url,
@@ -73,15 +91,37 @@ class JobManager:
                     job_id=record.job_id,
                     fmt=record.format,
                     max_height=record.max_height,
+                    on_progress=on_progress,
                 )
                 record.file_path = file_path
                 record.title = title
+                record.progress = JobProgress(percent=100.0)
                 record.status = JobStatus.COMPLETED
             except Exception as error:
                 record.status = JobStatus.FAILED
                 record.error = str(error)
             finally:
                 record.completed_at = _now()
+                self._notify(record)
+
+    async def subscribe(self, job_id: str) -> AsyncIterator[JobResponse]:
+        record = self._raise_if_not_found(job_id)
+
+        initial = record.to_response()
+        yield initial
+        if initial.status in self.TERMINAL_STATUSES:
+            return
+
+        queue: asyncio.Queue[JobResponse] = asyncio.Queue()
+        record.subscribers.add(queue)
+        try:
+            while True:
+                update = await queue.get()
+                yield update
+                if update.status in self.TERMINAL_STATUSES:
+                    return
+        finally:
+            record.subscribers.discard(queue)
 
     def get(self, job_id: str) -> JobResponse:
         return self._raise_if_not_found(job_id).to_response()
@@ -105,6 +145,12 @@ class JobManager:
         if not record:
             raise JobNotFoundError(f"Job '{job_id}' not found.")
         return record
+
+    @staticmethod
+    def _notify(record: JobRecord) -> None:
+        snapshot = record.to_response()
+        for queue in list(record.subscribers):
+            queue.put_nowait(snapshot)
 
 
 def _now() -> datetime:

@@ -1,6 +1,8 @@
 import asyncio
 import json
 import subprocess
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Sequence
 
@@ -8,8 +10,17 @@ from fastapi import Depends
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import MediaExtractionError, MediaTimeoutError
-from app.schemas.jobs import OutputFormat, AUDIO_FORMATS, VIDEO_FORMATS
+from app.schemas.jobs import JobStatus, JobProgress, OutputFormat, AUDIO_FORMATS, VIDEO_FORMATS
 from app.schemas.media import MediaInfo
+
+ProgressCallback = Callable[[JobStatus, JobProgress | None], None]
+
+
+def _parse_float(raw: str) -> float | None:
+    try:
+        return float(raw)
+    except ValueError:
+        return None
 
 
 class YtDlpService:
@@ -67,6 +78,7 @@ class YtDlpService:
             job_id: str,
             fmt: OutputFormat,
             max_height: int | None = None,
+            on_progress: ProgressCallback | None = None,
     ) -> tuple[Path, str]:
         job_dir = output_dir / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
@@ -75,9 +87,16 @@ class YtDlpService:
         cmd = [
             self.binary_path,
             "--no-playlist",
-            "--no-warnings",
             "--no-simulate",
-            "--print", "after_move:%(title)s",
+            "--progress",
+            "--newline",
+            "--progress-template",
+            ("download:ORPHEUS_PROGRESS:%(progress.downloaded_bytes)s|%(progress.total_bytes)s"
+             "|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s"),
+            "--progress-template",
+            "postprocess:ORPHEUS_POSTPROCESS:%(progress.status)s",
+            "--print",
+            "after_move:ORPHEUS_TITLE:%(title)s",
             "-o", output_template
         ]
 
@@ -92,18 +111,101 @@ class YtDlpService:
             cmd += ["-f", selector, "--remux-video", fmt.value]
 
         cmd += ["--", url]
-        result = await self._run_process(cmd, self.download_timeout_seconds)
+        return await asyncio.to_thread(
+            self._run_download_streaming,
+            cmd,
+            job_dir,
+            job_id,
+            on_progress,
+        )
 
-        if result.returncode != 0:
-            raise MediaExtractionError(result.stderr.strip() or "Download failed.")
+    def _run_download_streaming(
+            self,
+            cmd: Sequence[str],
+            job_dir: Path,
+            job_id: str,
+            on_progress: ProgressCallback | None,
+    ) -> tuple[Path, str]:
+        try:
+            process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+            )
+        except FileNotFoundError as error:
+            raise MediaExtractionError(
+                f"yt-dlp executable not found at '{self.binary_path}'."
+            ) from error
+
+        timed_out = False
+
+        def _kill_on_timeout() -> None:
+            nonlocal timed_out
+            timed_out = True
+            process.kill()
+
+        timer = threading.Timer(self.download_timeout_seconds, _kill_on_timeout)
+        timer.start()
+
+        title: str | None = None
+        tail_logs: list[str] = []
+
+        try:
+            assert process.stdout is not None
+            for raw_line in process.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+
+                if line.startswith("ORPHEUS_PROGRESS:"):
+                    parts = line.removeprefix("ORPHEUS_PROGRESS:").split("|")
+                    if len(parts) == 5 and on_progress:
+                        downloaded = _parse_float(parts[0])
+                        total = _parse_float(parts[1]) or _parse_float(parts[2])
+                        speed = _parse_float(parts[3])
+                        eta = _parse_float(parts[4])
+                        percent = (
+                            min(round((downloaded / total) * 100, 1), 100.0)
+                            if downloaded is not None and total and total > 0
+                            else None
+                        )
+                        on_progress(
+                            JobStatus.DOWNLOADING,
+                            JobProgress(
+                                percent=percent,
+                                speed_bps=speed,
+                                eta_seconds=int(eta) if eta is not None else None
+                            ),
+                        )
+                elif line.startswith("ORPHEUS_POSTPROCESS:"):
+                    if on_progress:
+                        on_progress(JobStatus.CONVERTING, JobProgress(percent=100.0))
+                elif line.startswith("ORPHEUS_TITLE:"):
+                    title = line.removeprefix("ORPHEUS_TITLE:").strip()
+                else:
+                    tail_logs.append(line)
+                    if len(tail_logs) > 20:
+                        tail_logs.pop(0)
+
+            process.wait()
+        finally:
+            timer.cancel()
+
+        if timed_out:
+            raise MediaTimeoutError("Timed out while downloading the video.")
+
+        if process.returncode != 0:
+            raise MediaExtractionError("\n".join(tail_logs) or "Download failed.")
 
         files = [p for p in job_dir.iterdir() if p.is_file()]
         if not files:
             raise MediaExtractionError("Download finished, but no output file was produced.")
 
-        output_result = result.stdout.strip()
-        title = output_result.splitlines()[-1] if output_result else job_id
-        return files[0], title
+        return files[0], title or job_id
 
     async def _run_process(self, cmd: Sequence[str], timeout_seconds: int):
         try:
