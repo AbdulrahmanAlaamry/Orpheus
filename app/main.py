@@ -6,10 +6,13 @@ from fastapi import Depends, FastAPI
 
 from app.api.v1.jobs import router as job_router
 from app.api.v1.media import router as media_router
+from app.api.v1.system import router as system_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.schemas.health import HealthResponse
+from app.services.cleanup import CleanupService
 from app.services.job_manager import JobManager
+from app.services.updater import UpdaterService
 from app.services.ytdlp import get_yt_dlp_service
 
 
@@ -24,8 +27,31 @@ async def lifespan(orpheus: FastAPI) -> AsyncIterator[None]:
         max_concurrent_jobs=config.max_concurrent_jobs,
     )
 
+    cleanup = CleanupService(
+        job_manager=orpheus.state.job_manager,
+        download_dir=config.download_dir,
+        ttl_seconds=config.file_ttl_seconds,
+        interval_seconds=config.auto_update_interval_seconds,
+    )
+    cleanup.sweep_orphans()
+    cleanup.start()
+
+    updater = UpdaterService(
+        job_manager=orpheus.state.job_manager,
+        yt_dlp_path=config.yt_dlp_path,
+        interval_seconds=config.auto_update_interval_seconds,
+    )
+    await updater.refresh_version()
+    if config.auto_update_enabled:
+        updater.start()
+
+    orpheus.state.updater_service = updater
+
     yield
 
+    await orpheus.state.job_manager.shutdown()
+    await cleanup.stop()
+    await updater.stop()
     await orpheus.state.job_manager.shutdown()
 
 
@@ -41,6 +67,7 @@ def create_app() -> FastAPI:
     register_exception_handlers(orpheus)
     orpheus.include_router(media_router)
     orpheus.include_router(job_router)
+    orpheus.include_router(system_router)
 
     @orpheus.get("/health", response_model=HealthResponse, tags=["system"])
     async def health_check(

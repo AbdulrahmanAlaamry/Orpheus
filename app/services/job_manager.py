@@ -1,10 +1,11 @@
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
+from app.core.config import Settings
 from app.core.exceptions import JobNotFoundError, JobNotReadyError
 from app.schemas.jobs import DownloadRequest, JobResponse, JobStatus, JobProgress, OutputFormat
 from app.services.ytdlp import YtDlpService
@@ -20,7 +21,7 @@ class JobRecord:
     title: str | None = None
     file_path: Path | None = None
     error: str | None = None
-    created_at: datetime = field(default_factory=lambda: _now())
+    created_at: datetime = field(default_factory=lambda: Settings.time_now())
     completed_at: datetime | None = None
     progress: JobProgress | None = None
     subscribers: set[asyncio.Queue[JobResponse]] = field(default_factory=set)
@@ -53,6 +54,13 @@ class JobManager:
         self._semaphore = asyncio.Semaphore(max_concurrent_jobs)
         self._jobs: dict[str, JobRecord] = {}
         self._tasks: set[asyncio.Task[None]] = set()
+
+    @property
+    def active_count(self) -> int:
+        return sum(
+            1 for job in self._jobs.values()
+            if job.status not in self.TERMINAL_STATUSES
+        )
 
     def submit(self, req: DownloadRequest) -> JobResponse:
         job_id = uuid4().hex
@@ -101,7 +109,7 @@ class JobManager:
                 record.status = JobStatus.FAILED
                 record.error = str(error)
             finally:
-                record.completed_at = _now()
+                record.completed_at = Settings.time_now()
                 self._notify(record)
 
     async def subscribe(self, job_id: str) -> AsyncIterator[JobResponse]:
@@ -140,6 +148,19 @@ class JobManager:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
 
+    def evict_expired(self, ttl_seconds: int) -> list[Path]:
+        now = Settings.time_now()
+        expired_dirs: list[Path] = []
+        for job_id, record in list(self._jobs.items()):
+            if (
+                record.status in self.TERMINAL_STATUSES
+                and record.completed_at is not None
+                and (now - record.completed_at).total_seconds() >= ttl_seconds
+            ):
+                self._jobs.pop(job_id, None)
+                expired_dirs.append(self._download_dir / job_id)
+        return expired_dirs
+
     def _raise_if_not_found(self, job_id) -> JobRecord:
         record = self._jobs.get(job_id)
         if not record:
@@ -151,7 +172,3 @@ class JobManager:
         snapshot = record.to_response()
         for queue in list(record.subscribers):
             queue.put_nowait(snapshot)
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)

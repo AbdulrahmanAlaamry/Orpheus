@@ -22,6 +22,10 @@ class JobNotReadyError(OrpheusError):
     """Job with the specified ID is not ready."""
 
 
+class UpdateBusyError(OrpheusError):
+    """The update cannot commence because the program is busy."""
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(MediaExtractionError)
     async def handle_extraction(_request: Request, error: MediaExtractionError):
@@ -46,6 +50,13 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(JobNotReadyError)
     async def handle_job_not_ready(_request: Request, error: JobNotReadyError) -> JSONResponse:
+        return _handle_exception(
+            status.HTTP_409_CONFLICT,
+            error
+        )
+
+    @app.exception_handler(UpdateBusyError)
+    async def handle_update_busy(_request: Request, error: UpdateBusyError) -> JSONResponse:
         return _handle_exception(
             status.HTTP_409_CONFLICT,
             error
