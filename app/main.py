@@ -31,7 +31,7 @@ async def lifespan(orpheus: FastAPI) -> AsyncIterator[None]:
         job_manager=orpheus.state.job_manager,
         download_dir=config.download_dir,
         ttl_seconds=config.file_ttl_seconds,
-        interval_seconds=config.auto_update_interval_seconds,
+        interval_seconds=config.cleanup_interval_seconds,
     )
     cleanup.sweep_orphans()
     cleanup.start()
@@ -49,7 +49,6 @@ async def lifespan(orpheus: FastAPI) -> AsyncIterator[None]:
 
     yield
 
-    await orpheus.state.job_manager.shutdown()
     await cleanup.stop()
     await updater.stop()
     await orpheus.state.job_manager.shutdown()
