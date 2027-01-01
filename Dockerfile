@@ -23,6 +23,7 @@ COPY --chown=orpheus:orpheus requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --chown=orpheus:orpheus app ./app
+COPY --chown=orpheus:orpheus static ./static
 
 EXPOSE 8000
 

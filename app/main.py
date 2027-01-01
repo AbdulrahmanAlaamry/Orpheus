@@ -1,9 +1,11 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from app.api.v1.jobs import router as job_router
 from app.api.v1.media import router as media_router
@@ -18,6 +20,7 @@ from app.services.updater import UpdaterService
 from app.services.ytdlp import get_yt_dlp_service
 
 logger = logging.getLogger(__name__)
+STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 
 @asynccontextmanager
@@ -92,6 +95,9 @@ def create_app() -> FastAPI:
             app=config.app_name,
             version=config.app_version
         )
+
+    if STATIC_DIR.is_dir():
+        orpheus.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 
     return orpheus
 

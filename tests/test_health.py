@@ -29,16 +29,17 @@ def test_unhandled_exception_returns_500_and_logs(
 
     test_app = create_app()
 
-    @test_app.get("/_test/boom")
-    async def boom() -> None:
+    def _boom() -> None:
         raise RuntimeError("secret internal failure")
+
+    test_app.dependency_overrides[get_settings] = _boom
 
     with caplog.at_level(logging.ERROR, logger="app.core.exceptions"):
         with TestClient(test_app, raise_server_exceptions=False) as test_client:
-            response = test_client.get("/_test/boom")
+            response = test_client.get("/health")
 
     get_settings.cache_clear()
 
     assert response.status_code == 500
     assert response.json() == {"detail": "Internal server error."}
-    assert "Unhandled error on GET /_test/boom" in caplog.text
+    assert "Unhandled error on GET /health" in caplog.text
