@@ -2,7 +2,11 @@
 .idea/
 .agents/
 .venv/
+.pytest_cache/
 downloads/
+tests/
+pytest.ini
+requirements-dev.txt
 __pycache__/
 *.py[cod]
 .env
