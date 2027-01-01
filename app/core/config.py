@@ -8,6 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     app_name: str = "Orpheus"
     app_version: str = "0.1.0"
+    log_level: str = "INFO"
 
     download_dir: Path = Path("./downloads")
     max_concurrent_jobs: int = 2

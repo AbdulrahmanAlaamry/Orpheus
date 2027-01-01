@@ -1,5 +1,9 @@
+import logging
+
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
+
+logger = logging.getLogger(__name__)
 
 
 class OrpheusError(Exception):
@@ -28,41 +32,62 @@ class UpdateBusyError(OrpheusError):
 
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(MediaExtractionError)
-    async def handle_extraction(_request: Request, error: MediaExtractionError):
+    async def handle_extraction(request: Request, error: MediaExtractionError) -> JSONResponse:
         return _handle_exception(
+            request,
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             error,
         )
 
     @app.exception_handler(MediaTimeoutError)
-    async def handle_timeout(_request: Request, error: MediaTimeoutError) -> JSONResponse:
+    async def handle_timeout(request: Request, error: MediaTimeoutError) -> JSONResponse:
         return _handle_exception(
+            request,
             status.HTTP_504_GATEWAY_TIMEOUT,
             error,
         )
 
     @app.exception_handler(JobNotFoundError)
-    async def handle_job_not_found(_request: Request, error: JobNotFoundError) -> JSONResponse:
+    async def handle_job_not_found(request: Request, error: JobNotFoundError) -> JSONResponse:
         return _handle_exception(
+            request,
             status.HTTP_404_NOT_FOUND,
-            error
+            error,
         )
 
     @app.exception_handler(JobNotReadyError)
-    async def handle_job_not_ready(_request: Request, error: JobNotReadyError) -> JSONResponse:
+    async def handle_job_not_ready(request: Request, error: JobNotReadyError) -> JSONResponse:
         return _handle_exception(
+            request,
             status.HTTP_409_CONFLICT,
-            error
+            error,
         )
 
     @app.exception_handler(UpdateBusyError)
-    async def handle_update_busy(_request: Request, error: UpdateBusyError) -> JSONResponse:
+    async def handle_update_busy(request: Request, error: UpdateBusyError) -> JSONResponse:
         return _handle_exception(
+            request,
             status.HTTP_409_CONFLICT,
-            error
+            error,
         )
 
-    def _handle_exception(status_code: int, error: OrpheusError) -> JSONResponse:
+    @app.exception_handler(Exception)
+    async def handle_unexpected(request: Request, _error: Exception) -> JSONResponse:
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "Internal server error."},
+        )
+
+    def _handle_exception(request: Request, status_code: int, error: OrpheusError) -> JSONResponse:
+        logger.warning(
+            "%s %s -> %s (%s): %s",
+            request.method,
+            request.url.path,
+            status_code,
+            type(error).__name__,
+            error,
+        )
         return JSONResponse(
             status_code=status_code,
             content={"detail": str(error)},

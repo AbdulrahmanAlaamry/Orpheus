@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -9,6 +10,8 @@ from app.core.config import Settings
 from app.core.exceptions import JobNotFoundError, JobNotReadyError
 from app.schemas.jobs import DownloadRequest, JobResponse, JobStatus, JobProgress, OutputFormat
 from app.services.ytdlp import YtDlpService
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -75,6 +78,7 @@ class JobManager:
         task = asyncio.create_task(self._run_job(record))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        logger.info("Job %s queued (format=%s, max_height=%s)", job_id, req.format, req.max_height)
 
         return record.to_response()
 
@@ -92,6 +96,7 @@ class JobManager:
         async with self._semaphore:
             record.status = JobStatus.DOWNLOADING
             self._notify(record)
+            logger.info("Job %s started downloading", record.job_id)
             try:
                 file_path, title = await self._yt_dlp.download(
                     url=record.url,
@@ -105,9 +110,11 @@ class JobManager:
                 record.title = title
                 record.progress = JobProgress(percent=100.0)
                 record.status = JobStatus.COMPLETED
+                logger.info("Job %s completed (%s): %s", record.job_id, record.format, title)
             except Exception as error:
                 record.status = JobStatus.FAILED
                 record.error = str(error)
+                logger.error("Job %s failed: %s", record.job_id, error)
             finally:
                 record.completed_at = Settings.time_now()
                 self._notify(record)

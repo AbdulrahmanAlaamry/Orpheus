@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -9,11 +10,14 @@ from app.api.v1.media import router as media_router
 from app.api.v1.system import router as system_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
+from app.core.logging_config import configure_logging
 from app.schemas.health import HealthResponse
 from app.services.cleanup import CleanupService
 from app.services.job_manager import JobManager
 from app.services.updater import UpdaterService
 from app.services.ytdlp import get_yt_dlp_service
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -46,16 +50,27 @@ async def lifespan(orpheus: FastAPI) -> AsyncIterator[None]:
         updater.start()
 
     orpheus.state.updater_service = updater
+    logger.info(
+        "%s v%s started (download_dir=%s, max_concurrent_jobs=%s, auto_update=%s)",
+        config.app_name,
+        config.app_version,
+        config.download_dir,
+        config.max_concurrent_jobs,
+        config.auto_update_enabled,
+    )
 
     yield
 
+    logger.info("Shutting down %s...", config.app_name)
     await cleanup.stop()
     await updater.stop()
     await orpheus.state.job_manager.shutdown()
+    logger.info("%s shutdown complete.", config.app_name)
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    configure_logging(settings.log_level)
 
     orpheus = FastAPI(
         title=settings.app_name,

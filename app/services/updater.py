@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import subprocess
 import sys
 
@@ -6,6 +7,8 @@ from app.core.config import Settings
 from app.core.exceptions import UpdateBusyError
 from app.schemas.system import UpdaterStatus
 from app.services.job_manager import JobManager
+
+logger = logging.getLogger(__name__)
 
 
 class UpdaterService:
@@ -38,8 +41,9 @@ class UpdaterService:
             )
             if result.returncode == 0:
                 self._status.current_version = result.stdout.strip()
-        except Exception:
-            pass
+                logger.info("Detected yt-dlp version: %s", self._status.current_version)
+        except Exception as ex:
+            logger.warning("Failed to detect yt-dlp version: %s", ex)
         return self._status.current_version
 
     async def run_update(self) -> UpdaterStatus:
@@ -54,6 +58,7 @@ class UpdaterService:
             self._status.last_checked_at = Settings.time_now()
             self._status.last_error = None
             old_version = self._status.current_version
+            logger.info("Checking for yt-dlp updates (current=%s)...", old_version)
 
             try:
                 cmd = [
@@ -78,17 +83,20 @@ class UpdaterService:
                 if result.returncode != 0:
                     self._status.last_result = "failed"
                     self._status.last_error = result.stderr.strip() or "pip upgrade failed."
-                    return self.get_status()
-
-                new_version = await self.refresh_version()
-                if new_version and new_version != old_version:
-                    self._status.last_result = "updated"
-                    self._status.last_updated_at = Settings.time_now()
+                    logger.error("yt-dlp update failed: %s", self._status.last_error)
                 else:
-                    self._status.last_result = "up_to_date"
+                    new_version = await self.refresh_version()
+                    if new_version and new_version != old_version:
+                        self._status.last_result = "updated"
+                        self._status.last_updated_at = Settings.time_now()
+                        logger.info("yt-dlp updated: %s -> %s", old_version, new_version)
+                    else:
+                        self._status.last_result = "up_to_date"
+                        logger.info("yt-dlp is already up to date (%s).", new_version)
             except Exception as ex:
                 self._status.last_result = "failed"
                 self._status.last_error = str(ex)
+                logger.exception("Unexpected error during yt-dlp update")
             finally:
                 self._status.updating = False
 
@@ -106,6 +114,7 @@ class UpdaterService:
         while True:
             await asyncio.sleep(self._interval_seconds)
             if self._job_manager.active_count > 0:
+                logger.info("Skipping scheduled yt-dlp update: active downloads in progress.")
                 continue
             try:
                 await self.run_update()
