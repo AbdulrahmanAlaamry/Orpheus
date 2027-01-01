@@ -26,6 +26,8 @@ class MediaInfo(BaseModel):
     thumbnail: str | None = None
     is_live: bool = False
     available_heights: list[int] = []
+    estimated_audio_bytes: int | None = None
+    estimated_video_bytes: dict[int, int] = {}
 
 
 def must_be_youtube(value: HttpUrl) -> HttpUrl:

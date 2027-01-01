@@ -1,4 +1,5 @@
 import asyncio
+import json
 import subprocess
 from datetime import timedelta
 from pathlib import Path
@@ -174,3 +175,34 @@ def test_ytdlp_streaming_parser_emits_progress_postprocess_and_title(
         (JobStatus.DOWNLOADING, JobProgress(percent=50.0, speed_bps=250.0, eta_seconds=2)),
         (JobStatus.CONVERTING, JobProgress(percent=100.0)),
     ]
+
+
+def test_ytdlp_inspect_estimates_audio_and_video_sizes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_payload = {
+        "id": "abc123",
+        "title": "Sample Video",
+        "uploader": "Channel",
+        "duration": 100,
+        "is_live": False,
+        "formats": [
+            {"vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a", "abr": 128, "filesize": 2_000_000},
+            {"vcodec": "avc1", "acodec": "none", "ext": "mp4", "height": 1080, "tbr": 4000, "filesize": 50_000_000},
+            # Bitrate fallback when filesize is absent: 2000 kbps * 100s / 8 = 25_000_000 bytes
+            {"vcodec": "avc1", "acodec": "none", "ext": "mp4", "height": 720, "tbr": 2000},
+        ],
+    }
+
+    def fake_run(cmd: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(fake_payload), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    info = asyncio.run(YtDlpService().inspect("https://youtu.be/abc123"))
+
+    assert info.available_heights == [1080, 720]
+    assert info.estimated_audio_bytes == 2_000_000
+    assert info.estimated_video_bytes == {
+        1080: 52_000_000,
+        720: 27_000_000,
+    }

@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -6,11 +7,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
+from app.core.exceptions import JobCancelledError
 from app.main import create_app
 from app.schemas.jobs import JobProgress, JobStatus, OutputFormat
 from app.schemas.media import MediaInfo
 from app.services.updater import UpdaterService
-from app.services.ytdlp import ProgressCallback, get_yt_dlp_service
+from app.services.ytdlp import ProcessStartCallback, ProgressCallback, get_yt_dlp_service
 
 
 class FakeYtDlpService:
@@ -24,6 +26,8 @@ class FakeYtDlpService:
             thumbnail="https://i.ytimg.com/vi_webp/4Zbnvh6I4k4/maxresdefault.webp",
             is_live=False,
             available_heights=[720, 480, 360, 240, 144],
+            estimated_audio_bytes=4_200_000,
+            estimated_video_bytes={720: 45_000_000, 480: 25_000_000},
         )
         self.inspect_error: Exception | None = None
         self.download_error: Exception | None = None
@@ -45,10 +49,20 @@ class FakeYtDlpService:
         fmt: OutputFormat,
         max_height: int | None = None,
         on_progress: ProgressCallback | None = None,
+        cancel_event: threading.Event | None = None,
+        on_process_start: ProcessStartCallback | None = None,
     ) -> tuple[Path, str]:
-        _ = (url, max_height)
+        _ = (url, max_height, on_process_start)
         if self.download_delay > 0:
-            await asyncio.sleep(self.download_delay)
+            elapsed = 0.0
+            step = 0.01
+            while elapsed < self.download_delay:
+                if cancel_event and cancel_event.is_set():
+                    raise JobCancelledError("Download cancelled.")
+                await asyncio.sleep(step)
+                elapsed += step
+        if cancel_event and cancel_event.is_set():
+            raise JobCancelledError("Download cancelled.")
         if self.download_error is not None:
             raise self.download_error
 

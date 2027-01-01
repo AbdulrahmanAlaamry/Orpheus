@@ -137,9 +137,9 @@
 
           <!-- Audio Secondary Options -->
           <div id="audio-options" class="sub-options">
-            <div class="sub-option-row">
-              <span class="sub-label" id="audio-format-label">Audio Format</span>
-              <div class="pill-group" role="group" aria-labelledby="audio-format-label">
+            <div class="control-group">
+              <span class="sub-label" id="audio-format-label">Format</span>
+              <div class="pill-group pill-group-audio" role="group" aria-labelledby="audio-format-label">
                 <button type="button" class="pill-btn is-active" data-audio-format="mp3" aria-pressed="true">MP3</button>
                 <button type="button" class="pill-btn" data-audio-format="m4a" aria-pressed="false">M4A</button>
                 <button type="button" class="pill-btn" data-audio-format="flac" aria-pressed="false">FLAC</button>
@@ -148,17 +148,17 @@
           </div>
 
           <!-- Video Secondary Options (Hidden when Audio is active) -->
-          <div id="video-options" class="sub-options" hidden>
-            <div class="sub-option-row">
-              <span class="sub-label" id="video-format-label">Video Format</span>
+          <div id="video-options" class="sub-options sub-options-video" hidden>
+            <div class="control-group">
+              <span class="sub-label" id="video-format-label">Format</span>
               <div class="pill-group" role="group" aria-labelledby="video-format-label">
                 <button type="button" class="pill-btn is-active" data-video-format="mp4" aria-pressed="true">MP4</button>
                 <button type="button" class="pill-btn" data-video-format="mov" aria-pressed="false">MOV</button>
               </div>
             </div>
 
-            <div class="sub-option-row quality-row">
-              <label for="quality-select" class="sub-label">Video Quality</label>
+            <div class="control-group control-group-grow">
+              <label for="quality-select" class="sub-label">Quality</label>
               <div class="select-wrapper">
                 <select id="quality-select" class="quality-select"></select>
                 <svg class="select-chevron" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -168,12 +168,15 @@
             </div>
           </div>
 
-          <button id="download-btn" type="button" class="primary-cta">
-            <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <path d="M10 3.75v9m0 0l-3.5-3.5M10 12.75l3.5-3.5M4 16.25h12" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <span id="download-btn-label">Download Audio (MP3)</span>
-          </button>
+          <div class="download-cta-block">
+            <button id="download-btn" type="button" class="primary-cta">
+              <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M10 3.75v9m0 0l-3.5-3.5M10 12.75l3.5-3.5M4 16.25h12" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span id="download-btn-label">Download</span>
+            </button>
+            <p id="download-summary-value" class="download-summary" aria-live="polite">MP3 Audio</p>
+          </div>
         </div>
       </section>
 
@@ -205,6 +208,15 @@
             <span id="job-telemetry-sep" class="job-telemetry-sep" aria-hidden="true" hidden>&middot;</span>
             <span id="job-eta" class="job-eta"></span>
           </div>
+        </div>
+
+        <div id="job-active-actions" class="job-active-actions" hidden>
+          <button id="cancel-btn" type="button" class="secondary-btn cancel-btn">
+            <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M6 6l8 8M14 6l-8 8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+            </svg>
+            <span id="cancel-btn-label">Cancel Download</span>
+          </button>
         </div>
 
         <div id="job-error-box" class="notice notice-error job-error-box" role="alert" hidden>
@@ -242,8 +254,7 @@
         <span id="footer-ytdlp">Engine ready</span>
       </div>
       <div class="footer-actions">
-        <span id="updater-feedback" class="updater-feedback" aria-live="polite"></span>
-        <button id="update-btn" type="button" class="footer-update-btn">Check for updates</button>
+        <button id="update-btn" type="button" class="footer-update-btn" aria-live="polite">Check for updates</button>
       </div>
     </footer>
   </div>

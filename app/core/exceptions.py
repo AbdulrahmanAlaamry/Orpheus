@@ -26,6 +26,10 @@ class JobNotReadyError(OrpheusError):
     """Job with the specified ID is not ready."""
 
 
+class JobCancelledError(OrpheusError):
+    """Job was canceled before completion."""
+
+
 class UpdateBusyError(OrpheusError):
     """The update cannot commence because the program is busy."""
 

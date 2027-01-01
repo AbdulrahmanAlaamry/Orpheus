@@ -24,6 +24,10 @@ def test_inspect_valid_youtube_urls(
     assert body["video_id"] == fake_ytdlp.inspect_result.video_id
     assert body["title"] == fake_ytdlp.inspect_result.title
     assert body["available_heights"] == fake_ytdlp.inspect_result.available_heights
+    assert body["estimated_audio_bytes"] == fake_ytdlp.inspect_result.estimated_audio_bytes
+    assert body["estimated_video_bytes"] == {
+        str(k): v for k, v in fake_ytdlp.inspect_result.estimated_video_bytes.items()
+    }
 
 
 @pytest.mark.parametrize(

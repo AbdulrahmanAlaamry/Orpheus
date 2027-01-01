@@ -9,11 +9,12 @@ from typing import Annotated, Sequence
 from fastapi import Depends
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import MediaExtractionError, MediaTimeoutError
+from app.core.exceptions import JobCancelledError, MediaExtractionError, MediaTimeoutError
 from app.schemas.jobs import JobStatus, JobProgress, OutputFormat, AUDIO_FORMATS, VIDEO_FORMATS
 from app.schemas.media import MediaInfo
 
 ProgressCallback = Callable[[JobStatus, JobProgress | None], None]
+ProcessStartCallback = Callable[[subprocess.Popen[str]], None]
 
 
 def _parse_float(raw: str) -> float | None:
@@ -21,6 +22,71 @@ def _parse_float(raw: str) -> float | None:
         return float(raw)
     except ValueError:
         return None
+
+
+def _estimate_format_bytes(fmt: dict, duration_seconds: float | None) -> int | None:
+    for key in ("filesize", "filesize_approx"):
+        raw = fmt.get(key)
+        if isinstance(raw, (int, float)) and raw > 0:
+            return int(raw)
+
+    if duration_seconds and duration_seconds > 0:
+        for key in ("tbr", "vbr", "abr"):
+            bitrate_kbps = fmt.get(key)
+            if isinstance(bitrate_kbps, (int, float)) and bitrate_kbps > 0:
+                return int((bitrate_kbps * 1000 / 8) * duration_seconds)
+    return None
+
+
+def _estimate_media_sizes(
+    formats: list[dict],
+    heights: list[int],
+    duration_seconds: float | None,
+) -> tuple[int | None, dict[int, int]]:
+    # yt-dlp returns `formats` ordered from worst to best by its own ranking.
+    # Prefer direct HTTPS streams with an exact `filesize` so we avoid inflated
+    # peak-bitrate `filesize_approx` values from HLS/m3u8 manifests.
+    def _pick_best(candidates: list[dict], preferred_ext: str) -> dict | None:
+        if not candidates:
+            return None
+        for predicate in (
+            lambda f: f.get("ext") == preferred_ext and f.get("protocol") == "https" and bool(f.get("filesize")),
+            lambda f: f.get("ext") == preferred_ext and f.get("protocol") == "https",
+            lambda f: f.get("protocol") == "https" and bool(f.get("filesize")),
+            lambda f: f.get("ext") == preferred_ext,
+            lambda _f: True,
+        ):
+            matches = [f for f in candidates if predicate(f)]
+            if matches:
+                return matches[-1]
+        return candidates[-1]
+
+    audio_streams = [
+        f for f in formats
+        if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")
+    ]
+    best_audio = _pick_best(audio_streams, "m4a")
+    best_audio_bytes = (
+        _estimate_format_bytes(best_audio, duration_seconds)
+        if best_audio
+        else None
+    )
+
+    video_sizes: dict[int, int] = {}
+    for height in heights:
+        candidates = [
+            f for f in formats
+            if f.get("vcodec") != "none" and f.get("height") == height
+        ]
+        chosen = _pick_best(candidates, "mp4")
+        if not chosen:
+            continue
+        v_bytes = _estimate_format_bytes(chosen, duration_seconds)
+        if v_bytes is not None:
+            needs_audio = chosen.get("acodec") in (None, "none")
+            video_sizes[height] = v_bytes + (best_audio_bytes or 0 if needs_audio else 0)
+
+    return best_audio_bytes, video_sizes
 
 
 class YtDlpService:
@@ -53,23 +119,32 @@ class YtDlpService:
 
         data = json.loads(result.stdout)
 
+        formats = data.get("formats", [])
+        duration = data.get("duration")
+
         heights: list[int] = sorted(
             {
                 fmt["height"]
-                for fmt in data.get("formats", [])
+                for fmt in formats
                 if fmt.get("vcodec") != "none" and isinstance(fmt.get("height"), int)
             },
             reverse=True,
+        )
+
+        estimated_audio_bytes, estimated_video_bytes = _estimate_media_sizes(
+            formats, heights, duration
         )
 
         return MediaInfo(
             video_id=data["id"],
             title=data.get("title", "Untitled"),
             uploader=data.get("uploader"),
-            duration_seconds=data.get("duration"),
+            duration_seconds=duration,
             thumbnail=data.get("thumbnail"),
             is_live=bool(data.get("is_live", False)),
-            available_heights=heights
+            available_heights=heights,
+            estimated_audio_bytes=estimated_audio_bytes,
+            estimated_video_bytes=estimated_video_bytes,
         )
 
     async def download(
@@ -80,6 +155,8 @@ class YtDlpService:
             fmt: OutputFormat,
             max_height: int | None = None,
             on_progress: ProgressCallback | None = None,
+            cancel_event: threading.Event | None = None,
+            on_process_start: ProcessStartCallback | None = None,
     ) -> tuple[Path, str]:
         job_dir = output_dir / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
@@ -121,6 +198,8 @@ class YtDlpService:
             job_dir,
             job_id,
             on_progress,
+            cancel_event,
+            on_process_start,
         )
 
     def _run_download_streaming(
@@ -129,7 +208,12 @@ class YtDlpService:
             job_dir: Path,
             job_id: str,
             on_progress: ProgressCallback | None,
+            cancel_event: threading.Event | None = None,
+            on_process_start: ProcessStartCallback | None = None,
     ) -> tuple[Path, str]:
+        if cancel_event and cancel_event.is_set():
+            raise JobCancelledError("Download cancelled.")
+
         try:
             process = subprocess.Popen(
                 cmd,
@@ -144,6 +228,14 @@ class YtDlpService:
             raise MediaExtractionError(
                 f"yt-dlp executable not found at '{self.binary_path}'."
             ) from error
+
+        if on_process_start:
+            on_process_start(process)
+
+        if cancel_event and cancel_event.is_set():
+            process.kill()
+            process.wait()
+            raise JobCancelledError("Download cancelled.")
 
         timed_out = False
 
@@ -161,6 +253,10 @@ class YtDlpService:
         try:
             assert process.stdout is not None
             for raw_line in process.stdout:
+                if cancel_event and cancel_event.is_set():
+                    process.kill()
+                    break
+
                 line = raw_line.strip()
                 if not line:
                     continue
@@ -198,6 +294,9 @@ class YtDlpService:
             process.wait()
         finally:
             timer.cancel()
+
+        if cancel_event and cancel_event.is_set():
+            raise JobCancelledError("Download cancelled.")
 
         if timed_out:
             raise MediaTimeoutError("Timed out while downloading the video.")

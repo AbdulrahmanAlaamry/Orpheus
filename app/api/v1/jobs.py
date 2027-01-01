@@ -27,6 +27,13 @@ async def get_job(
 ) -> JobResponse:
     return manager.get(job_id)
 
+@router.post("/{job_id}/cancel", response_model=JobResponse)
+async def cancel_job(
+        job_id: str,
+        manager: Annotated[JobManager, Depends(get_job_manager)],
+) -> JobResponse:
+    return manager.cancel(job_id)
+
 @router.get("/{job_id}/file")
 async def get_file(
         job_id: str,

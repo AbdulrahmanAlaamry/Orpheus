@@ -20,6 +20,7 @@ class JobStatus(StrEnum):
     CONVERTING = "converting"
     COMPLETED = "completed"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class DownloadRequest(BaseModel):
@@ -45,6 +46,7 @@ class JobResponse(BaseModel):
     format: OutputFormat
     title: str | None = None
     progress: JobProgress | None = None
+    file_size_bytes: int | None = None
     error: str | None = None
     created_at: datetime
     completed_at: datetime | None = None

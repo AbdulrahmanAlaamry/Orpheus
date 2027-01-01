@@ -1,5 +1,8 @@
 import asyncio
 import logging
+import shutil
+import subprocess
+import threading
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -7,7 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from app.core.config import Settings
-from app.core.exceptions import JobNotFoundError, JobNotReadyError
+from app.core.exceptions import JobCancelledError, JobNotFoundError, JobNotReadyError
 from app.schemas.jobs import DownloadRequest, JobResponse, JobStatus, JobProgress, OutputFormat
 from app.services.ytdlp import YtDlpService
 
@@ -23,11 +26,15 @@ class JobRecord:
     status: JobStatus = JobStatus.QUEUED
     title: str | None = None
     file_path: Path | None = None
+    file_size_bytes: int | None = None
     error: str | None = None
     created_at: datetime = field(default_factory=lambda: Settings.time_now())
     completed_at: datetime | None = None
     progress: JobProgress | None = None
     subscribers: set[asyncio.Queue[JobResponse]] = field(default_factory=set)
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    process: subprocess.Popen[str] | None = None
+    task: asyncio.Task[None] | None = None
 
     def to_response(self) -> JobResponse:
         return JobResponse(
@@ -35,6 +42,7 @@ class JobRecord:
             status=self.status,
             format=self.format,
             title=self.title,
+            file_size_bytes=self.file_size_bytes,
             error=self.error,
             created_at=self.created_at,
             completed_at=self.completed_at,
@@ -43,7 +51,7 @@ class JobRecord:
 
 
 class JobManager:
-    TERMINAL_STATUSES = {JobStatus.COMPLETED, JobStatus.FAILED}
+    TERMINAL_STATUSES = {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED}
 
 
     def __init__(
@@ -76,10 +84,32 @@ class JobManager:
         self._jobs[job_id] = record
 
         task = asyncio.create_task(self._run_job(record))
+        record.task = task
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         logger.info("Job %s queued (format=%s, max_height=%s)", job_id, req.format, req.max_height)
 
+        return record.to_response()
+
+    def cancel(self, job_id: str) -> JobResponse:
+        record = self._raise_if_not_found(job_id)
+        if record.status in self.TERMINAL_STATUSES:
+            return record.to_response()
+
+        record.cancel_event.set()
+        if record.process is not None:
+            try:
+                record.process.kill()
+            except OSError:
+                pass
+        if record.status == JobStatus.QUEUED and record.task is not None:
+            record.task.cancel()
+
+        record.status = JobStatus.CANCELLED
+        record.error = None
+        record.completed_at = Settings.time_now()
+        self._notify(record)
+        logger.info("Job %s cancellation requested", job_id)
         return record.to_response()
 
     async def _run_job(self, record: JobRecord) -> None:
@@ -87,17 +117,25 @@ class JobManager:
 
         def on_progress(new_status: JobStatus, progress: JobProgress | None) -> None:
             def _apply() -> None:
+                if record.cancel_event.is_set() or record.status in self.TERMINAL_STATUSES:
+                    return
                 record.status = new_status
                 record.progress = progress
                 self._notify(record)
 
             loop.call_soon_threadsafe(_apply)
 
-        async with self._semaphore:
-            record.status = JobStatus.DOWNLOADING
-            self._notify(record)
-            logger.info("Job %s started downloading", record.job_id)
-            try:
+        def on_process_start(proc: subprocess.Popen[str]) -> None:
+            record.process = proc
+
+        try:
+            async with self._semaphore:
+                if record.cancel_event.is_set():
+                    raise JobCancelledError("Download cancelled.")
+
+                record.status = JobStatus.DOWNLOADING
+                self._notify(record)
+                logger.info("Job %s started downloading", record.job_id)
                 file_path, title = await self._yt_dlp.download(
                     url=record.url,
                     output_dir=self._download_dir,
@@ -105,18 +143,38 @@ class JobManager:
                     fmt=record.format,
                     max_height=record.max_height,
                     on_progress=on_progress,
+                    cancel_event=record.cancel_event,
+                    on_process_start=on_process_start,
                 )
+                if record.cancel_event.is_set():
+                    raise JobCancelledError("Download cancelled.")
+
                 record.file_path = file_path
+                record.file_size_bytes = file_path.stat().st_size if file_path.exists() else None
                 record.title = title
                 record.progress = JobProgress(percent=100.0)
                 record.status = JobStatus.COMPLETED
                 logger.info("Job %s completed (%s): %s", record.job_id, record.format, title)
-            except Exception as error:
-                record.status = JobStatus.FAILED
-                record.error = str(error)
-                logger.error("Job %s failed: %s", record.job_id, error)
-            finally:
+        except (JobCancelledError, asyncio.CancelledError):
+            shutil.rmtree(self._download_dir / record.job_id, ignore_errors=True)
+            already_cancelled = record.status == JobStatus.CANCELLED
+            record.status = JobStatus.CANCELLED
+            record.error = None
+            record.file_path = None
+            record.file_size_bytes = None
+            if not already_cancelled:
                 record.completed_at = Settings.time_now()
+                self._notify(record)
+            logger.info("Job %s cancelled and partial files removed", record.job_id)
+        except Exception as error:
+            record.status = JobStatus.FAILED
+            record.error = str(error)
+            logger.error("Job %s failed: %s", record.job_id, error)
+        finally:
+            record.process = None
+            if record.completed_at is None:
+                record.completed_at = Settings.time_now()
+            if record.status != JobStatus.CANCELLED:
                 self._notify(record)
 
     async def subscribe(self, job_id: str) -> AsyncIterator[JobResponse]:

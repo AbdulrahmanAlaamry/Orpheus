@@ -1,4 +1,4 @@
-const TERMINAL_STATUSES = new Set(["completed", "failed"]);
+const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
 const POLL_INTERVAL_MS = 1500;
 const TYPING_INSPECT_DEBOUNCE_MS = 550;
 const TELEMETRY_UPDATE_INTERVAL_MS = 650;
@@ -22,6 +22,7 @@ const STATUS_COPY = {
   converting: "Finishing up your file...",
   completed: "Saved to your Downloads folder!",
   failed: "Could not finish this download",
+  cancelled: "Download cancelled",
 };
 
 const els = {
@@ -53,6 +54,7 @@ const els = {
   audioFormatBtns: Array.from(document.querySelectorAll("[data-audio-format]")),
   videoFormatBtns: Array.from(document.querySelectorAll("[data-video-format]")),
   qualitySelect: document.getElementById("quality-select"),
+  downloadSummaryValue: document.getElementById("download-summary-value"),
   downloadBtn: document.getElementById("download-btn"),
   downloadBtnLabel: document.getElementById("download-btn-label"),
 
@@ -67,6 +69,9 @@ const els = {
   jobSpeed: document.getElementById("job-speed"),
   jobTelemetrySep: document.getElementById("job-telemetry-sep"),
   jobEta: document.getElementById("job-eta"),
+  jobActiveActions: document.getElementById("job-active-actions"),
+  cancelBtn: document.getElementById("cancel-btn"),
+  cancelBtnLabel: document.getElementById("cancel-btn-label"),
   jobErrorBox: document.getElementById("job-error-box"),
   jobErrorText: document.getElementById("job-error-text"),
   retryBtn: document.getElementById("retry-btn"),
@@ -78,7 +83,6 @@ const els = {
   healthDot: document.getElementById("health-dot"),
   footerVersion: document.getElementById("footer-version"),
   footerYtdlp: document.getElementById("footer-ytdlp"),
-  updaterFeedback: document.getElementById("updater-feedback"),
   updateBtn: document.getElementById("update-btn"),
 };
 
@@ -94,6 +98,7 @@ const state = {
   typingDebounceTimer: null,
 
   submittingJob: false,
+  cancellingJob: false,
   activeJobId: null,
   activeJobStatus: null,
   autoDownloadedJobId: null,
@@ -106,6 +111,7 @@ const state = {
   lastTelemetryRenderMs: 0,
 
   updatingEngine: false,
+  updateResetTimer: null,
 };
 
 /* ---------- Formatting & Sanitization Helpers ---------- */
@@ -128,6 +134,21 @@ function looksLikeCompleteUrl(raw) {
   } catch {
     return false;
   }
+}
+
+function formatBytes(bytes) {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
+    return "";
+  }
+  const gb = bytes / (1024 ** 3);
+  if (gb >= 1) {
+    return `${gb.toFixed(gb >= 10 ? 1 : 2)} GB`;
+  }
+  const mb = bytes / (1024 ** 2);
+  if (mb >= 1) {
+    return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 function formatDuration(seconds) {
@@ -345,6 +366,7 @@ function resetPreviewAndJob() {
   state.media = null;
   state.inspectedUrl = "";
   state.submittingJob = false;
+  state.cancellingJob = false;
   state.activeJobId = null;
   state.activeJobStatus = null;
   state.pollFailures = 0;
@@ -378,6 +400,34 @@ function getSelectedMaxHeight() {
   return typeof state.maxHeight === "number" ? state.maxHeight : null;
 }
 
+function getEstimatedDownloadBytes() {
+  if (!state.media) return null;
+
+  if (state.mode === "audio") {
+    const duration = state.media.duration_seconds;
+    if (state.audioFormat === "flac" && typeof duration === "number" && duration > 0) {
+      // Lossless FLAC averages ~750 kbps (~93.75 KB/s)
+      return Math.round(duration * 93750);
+    }
+    if (state.audioFormat === "mp3" && typeof duration === "number" && duration > 0) {
+      // yt-dlp --audio-quality 0 encodes VBR MP3 at ~230 kbps (~28.75 KB/s)
+      return Math.round(duration * 28750);
+    }
+    return typeof state.media.estimated_audio_bytes === "number"
+      ? state.media.estimated_audio_bytes
+      : null;
+  }
+
+  const videoMap = state.media.estimated_video_bytes;
+  if (!videoMap || typeof videoMap !== "object") return null;
+
+  if (typeof state.maxHeight === "number") {
+    const exact = videoMap[String(state.maxHeight)];
+    if (typeof exact === "number" && exact > 0) return exact;
+  }
+  return null;
+}
+
 function updateFormatUi() {
   const isAudio = state.mode === "audio";
 
@@ -402,9 +452,15 @@ function updateFormatUi() {
   }
 
   const fmtUpper = getSelectedFormat().toUpperCase();
-  els.downloadBtnLabel.textContent = isAudio
-    ? `Download Audio (${fmtUpper})`
-    : `Download Video (${fmtUpper})`;
+  const estBytes = getEstimatedDownloadBytes();
+  const summaryParts = isAudio
+    ? [`${fmtUpper} Audio`]
+    : [fmtUpper, state.maxHeight ? `${state.maxHeight}p` : "Best quality"];
+  if (estBytes) {
+    summaryParts.push(`~${formatBytes(estBytes)}`);
+  }
+  els.downloadSummaryValue.textContent = summaryParts.join(" · ");
+  els.downloadBtnLabel.textContent = "Download";
 
   els.downloadBtn.disabled = isJobRunning() || Boolean(state.media?.is_live);
 }
@@ -546,7 +602,9 @@ async function startDownloadJob() {
 
   closeActiveStream();
   resetTelemetrySmoothing();
+  setInputHint("");
   state.submittingJob = true;
+  state.cancellingJob = false;
   state.activeJobId = null;
   state.activeJobStatus = "queued";
   state.pollFailures = 0;
@@ -682,6 +740,34 @@ async function reconcileJobViaPolling(jobId) {
   }
 }
 
+async function cancelActiveJob() {
+  if (state.cancellingJob || !state.activeJobId || TERMINAL_STATUSES.has(state.activeJobStatus)) {
+    return;
+  }
+
+  state.cancellingJob = true;
+  els.cancelBtn.disabled = true;
+  els.cancelBtnLabel.textContent = "Cancelling...";
+
+  const jobId = state.activeJobId;
+  try {
+    await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: "POST",
+    });
+  } catch {
+    // Even if the request drops, tear down local UI cleanly
+  } finally {
+    state.cancellingJob = false;
+    closeActiveStream();
+    state.activeJobStatus = "cancelled";
+    els.progressSection.hidden = true;
+    els.optionsPanel.hidden = false;
+    setControlsDisabled(false);
+    updateFormatUi();
+    setInputHint("Download cancelled.");
+  }
+}
+
 function triggerBrowserFileDownload(fileUrl) {
   const link = document.createElement("a");
   link.href = fileUrl;
@@ -704,6 +790,15 @@ function handleJobUpdate(job) {
 
   if (TERMINAL_STATUSES.has(job.status)) {
     closeActiveStream();
+  }
+
+  if (job.status === "cancelled") {
+    els.progressSection.hidden = true;
+    els.optionsPanel.hidden = false;
+    setControlsDisabled(false);
+    updateFormatUi();
+    setInputHint("Download cancelled.");
+    return;
   }
 
   renderProgressState(job);
@@ -741,7 +836,11 @@ function renderProgressState(job) {
     els.progressTrack.setAttribute("aria-valuenow", "100");
     els.jobPercent.textContent = "100%";
     clearTelemetryDisplay();
+    if (typeof job.file_size_bytes === "number" && job.file_size_bytes > 0) {
+      els.jobEta.textContent = formatBytes(job.file_size_bytes);
+    }
     els.jobMetaRow.hidden = false;
+    els.jobActiveActions.hidden = true;
     els.jobErrorBox.hidden = true;
     els.jobDoneActions.hidden = false;
     return;
@@ -753,6 +852,7 @@ function renderProgressState(job) {
     els.progressFill.style.width = "100%";
     els.progressTrack.removeAttribute("aria-valuenow");
     els.jobMetaRow.hidden = true;
+    els.jobActiveActions.hidden = true;
     els.jobDoneActions.hidden = true;
     els.jobErrorText.textContent = humanizeBackendError(job.error, 422);
     els.jobErrorBox.hidden = false;
@@ -763,6 +863,9 @@ function renderProgressState(job) {
   els.statusIcon.classList.add("is-active");
   els.jobErrorBox.hidden = true;
   els.jobDoneActions.hidden = true;
+  els.jobActiveActions.hidden = false;
+  els.cancelBtn.disabled = state.cancellingJob || state.submittingJob || !state.activeJobId;
+  els.cancelBtnLabel.textContent = state.cancellingJob ? "Cancelling..." : "Cancel Download";
   els.jobMetaRow.hidden = false;
 
   if (hasDeterminatePercent) {
@@ -805,6 +908,28 @@ async function loadSystemHealth() {
   }
 }
 
+function setUpdateButtonState(label, variant = "", autoResetMs = 0) {
+  if (state.updateResetTimer) {
+    clearTimeout(state.updateResetTimer);
+    state.updateResetTimer = null;
+  }
+  els.updateBtn.className = "footer-update-btn";
+  if (variant) {
+    els.updateBtn.classList.add(variant);
+  }
+  els.updateBtn.textContent = label;
+
+  if (autoResetMs > 0) {
+    state.updateResetTimer = setTimeout(() => {
+      state.updateResetTimer = null;
+      if (!state.updatingEngine) {
+        els.updateBtn.className = "footer-update-btn";
+        els.updateBtn.textContent = "Check for updates";
+      }
+    }, autoResetMs);
+  }
+}
+
 function renderUpdaterStatus(status, showResultFeedback = false) {
   els.footerYtdlp.textContent = status.current_version
     ? `yt-dlp ${status.current_version}`
@@ -814,7 +939,7 @@ function renderUpdaterStatus(status, showResultFeedback = false) {
   els.updateBtn.disabled = busy;
 
   if (busy) {
-    els.updaterFeedback.textContent = "Checking for updates...";
+    setUpdateButtonState("Checking...");
     return;
   }
 
@@ -823,13 +948,14 @@ function renderUpdaterStatus(status, showResultFeedback = false) {
   }
 
   if (status.last_result === "updated") {
-    els.updaterFeedback.textContent = status.current_version
+    const label = status.current_version
       ? `Updated to ${status.current_version}`
-      : "Updated!";
+      : "Updated";
+    setUpdateButtonState(label, "is-success", 5000);
   } else if (status.last_result === "up_to_date") {
-    els.updaterFeedback.textContent = "Already up to date";
+    setUpdateButtonState("Up to date", "is-success", 4000);
   } else if (status.last_result === "failed") {
-    els.updaterFeedback.textContent = "Update failed — please try again later";
+    setUpdateButtonState("Update failed", "is-error", 5000);
   }
 }
 
@@ -849,20 +975,20 @@ async function runManualUpdate() {
 
   state.updatingEngine = true;
   els.updateBtn.disabled = true;
-  els.updaterFeedback.textContent = "Checking for updates...";
+  setUpdateButtonState("Checking...");
 
   try {
     const response = await fetch("/api/v1/system/updater/run", { method: "POST" });
     if (!response.ok) {
-      const msg = await parseErrorMessage(response, "Could not update right now.");
-      els.updaterFeedback.textContent = msg;
+      const label = response.status === 409 ? "Finish download first" : "Update failed";
+      setUpdateButtonState(label, "is-error", 4000);
       return;
     }
     const status = await response.json();
     state.updatingEngine = false;
     renderUpdaterStatus(status, true);
   } catch {
-    els.updaterFeedback.textContent = "Could not reach server to check updates.";
+    setUpdateButtonState("Server unreachable", "is-error", 4000);
   } finally {
     state.updatingEngine = false;
     els.updateBtn.disabled = false;
@@ -978,10 +1104,15 @@ for (const btn of els.videoFormatBtns) {
 els.qualitySelect.addEventListener("change", () => {
   const parsed = Number.parseInt(els.qualitySelect.value, 10);
   state.maxHeight = Number.isInteger(parsed) ? parsed : null;
+  updateFormatUi();
 });
 
 els.downloadBtn.addEventListener("click", () => {
   startDownloadJob();
+});
+
+els.cancelBtn.addEventListener("click", () => {
+  cancelActiveJob();
 });
 
 els.retryBtn.addEventListener("click", () => {
