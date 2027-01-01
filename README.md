@@ -4,6 +4,7 @@
 [![Python](https://img.shields.io/badge/Python-2F4A6A?style=flat&logo=Python&labelColor=555&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-3E9285?style=flat&logo=FastAPI&labelColor=555&logoColor=white)](https://fastapi.tiangolo.com/)
 [![yt-dlp](https://img.shields.io/badge/yt--dlp-ff0000?logo=youtube&style=flat&labelColor=555&logoColor=white)](https://github.com/yt-dlp/yt-dlp)
+[![FFmpeg](https://img.shields.io/badge/FFmpeg-398E3D?logo=ffmpeg&style=flat&labelColor=555&logoColor=white)](https://ffmpeg.org/)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)](Dockerfile)
 
 Orpheus is a self-hosted YouTube audio and video downloader built with Python, FastAPI, and `yt-dlp`. It replaces ad-heavy, low-bitrate conversion websites with a clean local web app that prioritizes audio/video fidelity, security, and zero-friction usability.
