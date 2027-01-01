@@ -103,12 +103,13 @@ select {
 
 .page-shell {
   width: 100%;
-  max-width: 600px;
+  max-width: 660px;
   min-height: 100vh;
   margin: 0 auto;
-  padding: 24px 16px 20px;
+  padding: 28px 16px;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 18px;
 }
 
@@ -258,7 +259,7 @@ select {
 }
 
 .paste-btn {
-  padding: 0 16px;
+  padding: 0 14px;
   white-space: nowrap;
 }
 
@@ -714,8 +715,32 @@ select {
 }
 
 .job-percent {
+  min-width: 4ch;
   font-weight: 650;
   color: var(--text-primary);
+}
+
+.job-telemetry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.job-speed {
+  min-width: 8.5ch;
+  text-align: right;
+}
+
+.job-telemetry-sep {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.job-eta {
+  text-align: right;
+  white-space: nowrap;
 }
 
 .job-error-box {
@@ -740,7 +765,6 @@ select {
 
 /* Footer */
 .app-footer {
-  margin-top: auto;
   padding: 4px 4px 0;
   display: flex;
   align-items: center;

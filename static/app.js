@@ -1,6 +1,8 @@
 const TERMINAL_STATUSES = new Set(["completed", "failed"]);
 const POLL_INTERVAL_MS = 1500;
 const TYPING_INSPECT_DEBOUNCE_MS = 550;
+const TELEMETRY_UPDATE_INTERVAL_MS = 650;
+const EMA_ALPHA = 0.3;
 
 const QUALITY_LABELS = {
   4320: "4320p (8K)",
@@ -62,7 +64,9 @@ const els = {
   progressFill: document.getElementById("progress-fill"),
   jobMetaRow: document.getElementById("job-meta-row"),
   jobPercent: document.getElementById("job-percent"),
-  jobSpeedEta: document.getElementById("job-speed-eta"),
+  jobSpeed: document.getElementById("job-speed"),
+  jobTelemetrySep: document.getElementById("job-telemetry-sep"),
+  jobEta: document.getElementById("job-eta"),
   jobErrorBox: document.getElementById("job-error-box"),
   jobErrorText: document.getElementById("job-error-text"),
   retryBtn: document.getElementById("retry-btn"),
@@ -96,6 +100,10 @@ const state = {
   eventSource: null,
   pollTimer: null,
   pollFailures: 0,
+  smoothedSpeedBps: null,
+  smoothedEtaSeconds: null,
+  lastPercent: null,
+  lastTelemetryRenderMs: 0,
 
   updatingEngine: false,
 };
@@ -142,24 +150,29 @@ function formatSpeed(bps) {
     return "";
   }
   const mbps = bps / (1024 * 1024);
-  if (mbps >= 1) {
+  if (mbps >= 0.1) {
     return `${mbps.toFixed(1)} MB/s`;
   }
   const kbps = bps / 1024;
-  return `${Math.round(kbps)} KB/s`;
+  return `${Math.max(1, Math.round(kbps))} KB/s`;
 }
 
 function formatEta(seconds) {
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) {
     return "";
   }
-  const total = Math.round(seconds);
-  if (total < 60) {
-    return `${total}s left`;
-  }
-  const mins = Math.floor(total / 60);
+  const total = Math.max(0, Math.round(seconds));
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
   const secs = total % 60;
-  return secs > 0 ? `${mins}m ${secs}s left` : `${mins}m left`;
+  if (hrs > 0) {
+    const hh = String(hrs).padStart(2, "0");
+    const mm = String(mins).padStart(2, "0");
+    return `${hh}h ${mm}m left`;
+  }
+  const mm = String(mins).padStart(2, "0");
+  const ss = String(secs).padStart(2, "0");
+  return `${mm}m ${ss}s left`;
 }
 
 function humanizeBackendError(rawMessage, statusCode) {
@@ -274,8 +287,61 @@ function syncClearButton() {
   els.clearBtn.hidden = els.urlInput.value.length === 0;
 }
 
+function resetTelemetrySmoothing() {
+  state.smoothedSpeedBps = null;
+  state.smoothedEtaSeconds = null;
+  state.lastPercent = null;
+  state.lastTelemetryRenderMs = 0;
+}
+
+function clearTelemetryDisplay() {
+  els.jobSpeed.textContent = "";
+  els.jobEta.textContent = "";
+  els.jobTelemetrySep.hidden = true;
+}
+
+function updateSmoothedTelemetry(progress, percent) {
+  // If MP4 download switches from video stream (100%) to audio stream (0%), reset smoother
+  if (state.lastPercent !== null && percent < state.lastPercent - 30) {
+    resetTelemetrySmoothing();
+  }
+  state.lastPercent = percent;
+
+  const rawSpeed = progress?.speed_bps;
+  if (typeof rawSpeed === "number" && Number.isFinite(rawSpeed) && rawSpeed > 0) {
+    state.smoothedSpeedBps =
+      state.smoothedSpeedBps === null
+        ? rawSpeed
+        : state.smoothedSpeedBps * (1 - EMA_ALPHA) + rawSpeed * EMA_ALPHA;
+  }
+
+  const rawEta = progress?.eta_seconds;
+  if (typeof rawEta === "number" && Number.isFinite(rawEta) && rawEta >= 0) {
+    state.smoothedEtaSeconds =
+      state.smoothedEtaSeconds === null
+        ? rawEta
+        : state.smoothedEtaSeconds * (1 - EMA_ALPHA) + rawEta * EMA_ALPHA;
+  }
+
+  const now = performance.now();
+  if (
+    state.lastTelemetryRenderMs !== 0 &&
+    now - state.lastTelemetryRenderMs < TELEMETRY_UPDATE_INTERVAL_MS
+  ) {
+    return;
+  }
+  state.lastTelemetryRenderMs = now;
+
+  const speedText = formatSpeed(state.smoothedSpeedBps);
+  const etaText = formatEta(state.smoothedEtaSeconds);
+  els.jobSpeed.textContent = speedText;
+  els.jobEta.textContent = etaText;
+  els.jobTelemetrySep.hidden = !(speedText && etaText);
+}
+
 function resetPreviewAndJob() {
   closeActiveStream();
+  resetTelemetrySmoothing();
   state.media = null;
   state.inspectedUrl = "";
   state.submittingJob = false;
@@ -479,6 +545,7 @@ async function startDownloadJob() {
   }
 
   closeActiveStream();
+  resetTelemetrySmoothing();
   state.submittingJob = true;
   state.activeJobId = null;
   state.activeJobStatus = "queued";
@@ -673,7 +740,7 @@ function renderProgressState(job) {
     els.progressFill.style.width = "100%";
     els.progressTrack.setAttribute("aria-valuenow", "100");
     els.jobPercent.textContent = "100%";
-    els.jobSpeedEta.textContent = "";
+    clearTelemetryDisplay();
     els.jobMetaRow.hidden = false;
     els.jobErrorBox.hidden = true;
     els.jobDoneActions.hidden = false;
@@ -703,15 +770,12 @@ function renderProgressState(job) {
     els.progressFill.style.width = `${clamped}%`;
     els.progressTrack.setAttribute("aria-valuenow", String(Math.round(clamped)));
     els.jobPercent.textContent = `${Math.round(clamped)}%`;
-
-    const speedText = formatSpeed(job.progress?.speed_bps);
-    const etaText = formatEta(job.progress?.eta_seconds);
-    els.jobSpeedEta.textContent = [speedText, etaText].filter(Boolean).join(" · ");
+    updateSmoothedTelemetry(job.progress, clamped);
   } else {
     els.progressTrack.classList.add("is-indeterminate");
     els.progressTrack.removeAttribute("aria-valuenow");
     els.jobPercent.textContent = status === "converting" ? "Converting..." : "";
-    els.jobSpeedEta.textContent = "";
+    clearTelemetryDisplay();
   }
 }
 

@@ -37,6 +37,7 @@ class YtDlpService:
     async def inspect(self, url: str) -> MediaInfo:
         cmd = [
             self.binary_path,
+            "--force-ipv4",
             "--dump-single-json",
             "--no-download",
             "--no-playlist",
@@ -86,8 +87,11 @@ class YtDlpService:
 
         cmd = [
             self.binary_path,
+            "--force-ipv4",
             "--no-playlist",
             "--no-simulate",
+            "--concurrent-fragments", "4",
+            "--http-chunk-size", "10M",
             "--progress",
             "--newline",
             "--progress-template",
