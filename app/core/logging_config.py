@@ -1,8 +1,13 @@
 import logging
 import sys
 
-LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s"
-DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+LOG_FORMAT = "%(levelprefix)-9s %(name)s - %(message)s"
+
+
+class _UvicornStyleFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        record.levelprefix = f"{record.levelname}:"
+        return super().format(record)
 
 
 def configure_logging(level: str = "INFO") -> None:
@@ -13,7 +18,7 @@ def configure_logging(level: str = "INFO") -> None:
 
     if not app_logger.handlers:
         handler = logging.StreamHandler(sys.stdout)
-        handler.setFormatter(logging.Formatter(LOG_FORMAT, datefmt=DATE_FORMAT))
+        handler.setFormatter(_UvicornStyleFormatter(LOG_FORMAT))
         app_logger.addHandler(handler)
     else:
         for handler in app_logger.handlers:
